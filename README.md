@@ -1,5 +1,7 @@
 # MailAvatarSync
 
+Version 1.1 (development branch). The script filename is stable across versions; the version is recorded in its source.
+
 Automatically add sender avatars and company logos to Apple Mail on macOS using AppleScript, Mail rules, and the Contacts app.
 
 MailAvatarSync fills a gap in Apple Mail by retrieving images for senders and storing them as contact photos.
@@ -24,7 +26,7 @@ MailAvatarSync fills a gap in Apple Mail by retrieving images for senders and st
 
 ## Installation
 
-1. Download [MailAvatarSync.1.0.applescript](MailAvatarSync.1.0.applescript).
+1. Download [MailAvatarSync.applescript](MailAvatarSync.applescript).
 2. Open the downloaded file in Script Editor. Edit a local copy, not the repository file.
 3. Set `logoDevToken` to your own Logo.dev token. If you do not want company logos, set `enableLogoLookup` to `false`. The default placeholder skips logo requests.
 4. In Finder, use Go > Go to Folder to open `~/Library/Application Scripts/com.apple.mail/`. Create the folder if necessary.
@@ -58,7 +60,7 @@ log show --predicate 'eventMessage contains "MailAvatarSync"' --last 30m
 - Hide My Email normalization is heuristic and may produce incorrect addresses in some cases. Domain extraction also uses a limited list of multi-part public suffixes.
 - Existing contacts with photos are skipped, including alternate-address updates.
 - Availability of images depends on the external providers. Review their terms and attribution requirements.
-- The public v1.0 source has been reviewed for embedded credentials but the publication changes have not been runtime-tested on macOS.
+- The v1.1 development source has been reviewed for embedded credentials but the publication changes have not been runtime-tested on macOS.
 
 ## Attribution and license
 
