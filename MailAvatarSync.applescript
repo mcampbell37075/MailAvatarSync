@@ -27,18 +27,28 @@ property replaceExistingRelayPhotos : false
 
 using terms from application "Mail"
 	on perform mail action with messages theMessages for rule theRule
+		my debugLog("BEGIN v" & scriptVersion & "; message count=" & (count of theMessages))
 		repeat with eachMessage in theMessages
 			try
+				my debugLog("MAIL: reading sender")
 				set senderString to sender of eachMessage
+				my debugLog("MAIL: sender read complete")
 				set originalEmail to my extractEmail(senderString)
+				my debugLog("MAIL: extracted sender=" & originalEmail)
 				set theEmail to my normalizeHideMyEmail(originalEmail)
 				set relayMessage to my isPrivateRelay(originalEmail)
+				my debugLog("RELAY: detected=" & relayMessage)
 				if relayMessage then
 					set replyAddress to ""
 					try
+						my debugLog("MAIL: reading Reply-To")
 						set replyAddress to reply to of eachMessage
+						my debugLog("MAIL: Reply-To=" & (replyAddress as text))
+					on error errMsg number errNum
+						my debugLog("MAIL: Reply-To read failed " & errNum & ": " & errMsg)
 					end try
 					set theEmail to my resolvePrivateRelay(originalEmail, replyAddress)
+					my debugLog("RELAY: resolved lookup=" & theEmail)
 				end if
 				set theName to my extractName(senderString)
 				if theEmail is not "" and theEmail contains "@" then
@@ -50,6 +60,7 @@ using terms from application "Mail"
 				my logLog("Error processing message " & errNum & ": " & errMsg)
 			end try
 		end repeat
+		my debugLog("END v" & scriptVersion)
 	end perform mail action with messages
 end using terms from
 
@@ -60,12 +71,18 @@ on processEmail(theName, theEmail, originalEmail, relayMessage)
 		set lookupEmail to theEmail
 		if relayMessage then set lookupEmail to originalEmail
 		set allowReplace to relayMessage and replaceExistingRelayPhotos
+		my debugLog("CONTACTS: checking existing image for " & lookupEmail)
 		if not allowReplace and my contactAlreadyHasImage(lookupEmail) then
 			my debugLog("Contact already has image. Skipping: " & theEmail)
 			return
 		end if
+		my debugLog("CONTACTS: image check complete; starting avatar lookup")
 		set avatarPath to my findAvatar(theEmail)
-		if avatarPath is "" then return
+		if avatarPath is "" then
+			my debugLog("AVATAR: no usable image returned")
+			return
+		end if
+		my debugLog("AVATAR: download complete; reading image")
 		try
 			set imgData to (read (POSIX file avatarPath) as picture)
 		on error errMsg number errNum
@@ -75,23 +92,30 @@ on processEmail(theName, theEmail, originalEmail, relayMessage)
 		end try
 		try
 			tell application "Contacts"
+				my debugLog("CONTACTS: starting update lookup")
 				set foundPeople to (every person whose value of emails contains lookupEmail)
+				my debugLog("CONTACTS: update lookup complete; matches=" & (count of foundPeople))
 				if foundPeople is not {} then
 					set targetPerson to item 1 of foundPeople
 					my addEmailIfMissing(targetPerson, originalEmail)
 					if (image of targetPerson) is missing value or allowReplace then
+						my debugLog("CONTACTS: setting existing image")
 						set image of targetPerson to imgData
+						my debugLog("CONTACTS: saving existing contact")
 						save
 						my logLog("Updated photo for existing contact: " & name of targetPerson)
 					end if
 				else
 					if theName is "" then set theName to theEmail
+					my debugLog("CONTACTS: creating contact")
 					set newPerson to make new person with properties {organization:theName, company:true, first name:"", last name:""}
 					make new email at end of emails of newPerson with properties {label:"work", value:lookupEmail}
 					if not relayMessage and originalEmail is not theEmail then
 						make new email at end of emails of newPerson with properties {label:"other", value:originalEmail}
 					end if
+					my debugLog("CONTACTS: setting new image")
 					set image of newPerson to imgData
+					my debugLog("CONTACTS: saving new contact")
 					save
 					my logLog("Created new company contact: " & theName)
 				end if
@@ -108,10 +132,15 @@ end processEmail
 on contactAlreadyHasImage(theEmail)
 	try
 		tell application "Contacts"
+			my debugLog("CONTACTS: starting image-check lookup")
 			set foundPeople to (every person whose value of emails contains theEmail)
+			my debugLog("CONTACTS: image-check lookup complete; matches=" & (count of foundPeople))
 			if foundPeople is not {} then
 				set targetPerson to item 1 of foundPeople
-				if (image of targetPerson) is not missing value then return true
+				my debugLog("CONTACTS: reading image property")
+				set hasImage to (image of targetPerson) is not missing value
+				my debugLog("CONTACTS: image present=" & hasImage)
+				if hasImage then return true
 			end if
 		end tell
 	on error errMsg number errNum
@@ -125,6 +154,7 @@ end contactAlreadyHasImage
 on findAvatar(emailAddr)
 	try
 		set domainPart to my extractDomain(emailAddr)
+		my debugLog("AVATAR: lookup domain=" & domainPart)
 		if domainPart is "" then return ""
 		if enableGravatar then
 			-- Personal/free-provider addresses may have useful Gravatars.
@@ -132,6 +162,7 @@ on findAvatar(emailAddr)
 			if my shouldTryGravatar(domainPart) then
 				set md5Hash to my getMD5(emailAddr)
 				set gravatarUrl to "https://www.gravatar.com/avatar/" & md5Hash & "?d=404&s=256"
+				my debugLog("AVATAR: requesting Gravatar")
 				set p to my downloadImage(gravatarUrl)
 				if p is not "" then return p
 			end if
@@ -139,8 +170,12 @@ on findAvatar(emailAddr)
 		if enableLogoLookup then
 			-- Do not request company logos for generic email providers.
 			if my isGeneric(domainPart) then return ""
-			if logoDevToken is "" or logoDevToken is "YOUR_LOGO_DEV_TOKEN" then return ""
+			if logoDevToken is "" or logoDevToken is "YOUR_LOGO_DEV_TOKEN" then
+				my debugLog("AVATAR: Logo.dev token not configured")
+				return ""
+			end if
 			set logoUrl to logoProviderRoot & domainPart & "?token=" & logoDevToken
+			my debugLog("AVATAR: requesting Logo.dev for " & domainPart)
 			set p2 to my downloadImage(logoUrl)
 			if p2 is not "" then return p2
 		end if
@@ -158,6 +193,7 @@ on downloadImage(urlStr)
 		set tmpFile to do shell script "mktemp -t avatar_dl"
 		-- -L follows redirects, -s is silent, -f fails on HTTP errors, --max-time prevents hanging.
 		do shell script "curl -L -s -f --max-time 10 " & quoted form of urlStr & " -o " & quoted form of tmpFile
+		my debugLog("DOWNLOAD: HTTP request completed")
 		set mimeType to do shell script "file -b --mime-type " & quoted form of tmpFile
 		if mimeType does not start with "image/" then
 			my debugLog("Rejected non-image response: " & mimeType)
@@ -177,7 +213,7 @@ on downloadImage(urlStr)
 		return pngFile
 	on error errMsg number errNum
 		if tmpFile is not "" then my deleteFileIfExists(tmpFile)
-		my debugLog("downloadImage error " & errNum)
+		my debugLog("DOWNLOAD: failed; error number=" & errNum)
 		return ""
 	end try
 end downloadImage
@@ -195,24 +231,51 @@ on resolvePrivateRelay(senderAddress, replyAddress)
 	try
 		set senderAddress to my lowercaseText(senderAddress)
 		set replyAddress to my lowercaseText(my extractEmail(replyAddress))
-		if not my isPrivateRelay(replyAddress) then return ""
+		if not my isPrivateRelay(replyAddress) then
+			my debugLog("RELAY: rejected: Reply-To missing or not on supported relay domain")
+			return ""
+		end if
 		set senderID to item 1 of my splitText(senderAddress, "@")
 		set relayParts to my splitText(replyAddress, "@")
-		if (count of relayParts) is not 2 then return ""
-		if item 2 of relayParts is not item 2 of my splitText(senderAddress, "@") then return ""
+		if (count of relayParts) is not 2 then
+			my debugLog("RELAY: rejected: invalid Reply-To address structure")
+			return ""
+		end if
+		if item 2 of relayParts is not item 2 of my splitText(senderAddress, "@") then
+			my debugLog("RELAY: rejected: relay domains differ")
+			return ""
+		end if
 		set encodedParts to my splitText(item 1 of relayParts, "_at_")
-		if (count of encodedParts) is not 2 then return ""
+		if (count of encodedParts) is not 2 then
+			my debugLog("RELAY: rejected: missing or ambiguous _at_ delimiter")
+			return ""
+		end if
 		set bits to my splitText(item 2 of encodedParts, "_")
-		if (count of bits) < 4 then return ""
-		if item -2 of bits is not senderID then return ""
+		if (count of bits) < 4 then
+			my debugLog("RELAY: rejected: too few encoded domain components")
+			return ""
+		end if
+		if item -2 of bits is not senderID then
+			my debugLog("RELAY: rejected: opaque sender identifier mismatch")
+			return ""
+		end if
 		set domainText to my joinItems(items 1 thru -3 of bits, ".")
 		-- Strict hostname validation; reject malformed domains and URL metacharacters.
 		do shell script "printf %s " & quoted form of domainText & " | grep -Eq " & quoted form of "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,63}$"
+		my debugLog("RELAY: validated domain=" & domainText)
 		set rootName to my rootDomain(domainText)
-		if rootName is in {"appleid.com", "icloud.com"} then return ""
-		if my isGeneric(rootName) then return ""
+		my debugLog("RELAY: root domain=" & rootName)
+		if rootName is in {"appleid.com", "icloud.com"} then
+			my debugLog("RELAY: rejected: decoded domain is Apple relay")
+			return ""
+		end if
+		if my isGeneric(rootName) then
+			my debugLog("RELAY: rejected: decoded domain is generic provider")
+			return ""
+		end if
 		return "relay-lookup@" & domainText
-	on error
+	on error errMsg number errNum
+		my debugLog("RELAY: resolution error " & errNum & ": " & errMsg)
 		return ""
 	end try
 end resolvePrivateRelay
@@ -383,6 +446,6 @@ end debugLog
 
 on logLog(msg)
 	if enableLogging then
-		do shell script "logger -t 'MailAvatarSync' " & quoted form of msg
+		do shell script "/usr/bin/logger -t MailAvatarSync " & quoted form of ("MailAvatarSync: " & msg)
 	end if
 end logLog
