@@ -71,7 +71,7 @@ Distributed under the [MIT License](LICENSE), retaining the upstream copyright n
 
 ## v1.1 feature branch: Apple private relay
 
-For sender addresses at `privaterelay.appleid.com` or `private.icloud.com`, the script inspects Reply-To. It accepts an encoded domain only when the relay domain and opaque sender identifier match, then uses the inferred organization domain for logo lookup. The actual sender address remains the contact email; no inferred mailbox is saved. Missing or malformed Reply-To addresses are skipped rather than fetching Apple's logo.
+For sender addresses at `privaterelay.appleid.com` or `private.icloud.com`, the script inspects Reply-To. It accepts an encoded domain only when the relay domains match and either the full addresses are identical or the opaque sender identifier matches, then uses the inferred organization domain for logo lookup. The actual sender address remains the contact email; no inferred mailbox is saved. Missing or malformed Reply-To addresses are skipped rather than fetching Apple's logo.
 
 Existing photos remain protected by default. To correct an individual contact, remove its photo in Contacts and reapply the Mail rule. The advanced setting `replaceExistingRelayPhotos` (default false) permits replacing existing relay contact photos, including manually assigned ones. It does not identify Apple logos and will download again on subsequent matching messages while enabled. Leave it off unless deliberately using a narrowly scoped rule.
 
@@ -84,3 +84,5 @@ Existing photos remain protected by default. To correct an individual contact, r
 - Normal company senders, personal Gravatar senders and existing Hide My Email cases: verify unchanged behavior.
 
 Reply-To inference is heuristic, not sender authentication. Logos are not identity verification. This feature has not been compiled or runtime-tested in macOS Mail.
+
+- Regression case: Mail exposes the same fully encoded relay address as both Sender and Reply-To. Accept the exact match, resolve the organization domain, and retain the address exposed by Mail as the contact lookup key. A different encoded sender address must still be rejected.
