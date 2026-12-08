@@ -11,8 +11,8 @@
    Usage:
    Add a Rule in Mail.app -> "Run AppleScript" -> Select "MailAvatarSync.applescript"
 
-   Bash:
-   log show --predicate 'eventMessage contains "MailAvatarSync"' --last 30m
+   Diagnostics (set enableVerboseLogging to true for troubleshooting):
+   log show --predicate 'eventMessage CONTAINS "MailAvatarSync:"' --last 30m
 *)
 
 property scriptVersion : "1.1"
@@ -225,8 +225,9 @@ on isPrivateRelay(emailAddress)
 	return (e ends with "@privaterelay.appleid.com") or (e ends with "@private.icloud.com")
 end isPrivateRelay
 
--- Accept only an encoded Reply-To on a known relay domain whose suffix matches
--- the opaque sender identifier. Never use the inferred address for delivery.
+-- Accept an encoded Reply-To on a supported relay domain when the full sender
+-- address matches or the opaque sender identifier matches its suffix.
+-- Never use the inferred address for delivery.
 on resolvePrivateRelay(senderAddress, replyAddress)
 	try
 		set senderAddress to my lowercaseText(senderAddress)
