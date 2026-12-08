@@ -20,6 +20,8 @@ property enableLogging : true
 property enableVerboseLogging : false
 property enableGravatar : true
 property enableLogoLookup : true
+-- Explicit opt-in: cannot reliably distinguish manually assigned photos from old Apple logos.
+property replaceExistingRelayPhotos : false
 
 using terms from application "Mail"
 	on perform mail action with messages theMessages for rule theRule
@@ -27,11 +29,18 @@ using terms from application "Mail"
 			try
 				set senderString to sender of eachMessage
 				set originalEmail to my extractEmail(senderString)
-				set theEmail to my extractEmail(senderString)
-				set theEmail to my normalizeHideMyEmail(theEmail)
+				set theEmail to my normalizeHideMyEmail(originalEmail)
+				set relayMessage to my isPrivateRelay(originalEmail)
+				if relayMessage then
+					set replyAddress to ""
+					try
+						set replyAddress to reply to of eachMessage
+					end try
+					set theEmail to my resolvePrivateRelay(originalEmail, replyAddress)
+				end if
 				set theName to my extractName(senderString)
 				if theEmail is not "" and theEmail contains "@" then
-					my processEmail(theName, theEmail, originalEmail)
+					my processEmail(theName, theEmail, originalEmail, relayMessage)
 				else
 					my debugLog("Skipping message; no usable email extracted from sender: " & senderString)
 				end if
@@ -44,9 +53,12 @@ end using terms from
 
 -- === Main Logic ===
 
-on processEmail(theName, theEmail, originalEmail)
+on processEmail(theName, theEmail, originalEmail, relayMessage)
 	try
-		if my contactAlreadyHasImage(theEmail) then
+		set lookupEmail to theEmail
+		if relayMessage then set lookupEmail to originalEmail
+		set allowReplace to relayMessage and replaceExistingRelayPhotos
+		if not allowReplace and my contactAlreadyHasImage(lookupEmail) then
 			my debugLog("Contact already has image. Skipping: " & theEmail)
 			return
 		end if
@@ -61,11 +73,11 @@ on processEmail(theName, theEmail, originalEmail)
 		end try
 		try
 			tell application "Contacts"
-				set foundPeople to (every person whose value of emails contains theEmail)
+				set foundPeople to (every person whose value of emails contains lookupEmail)
 				if foundPeople is not {} then
 					set targetPerson to item 1 of foundPeople
 					my addEmailIfMissing(targetPerson, originalEmail)
-					if (image of targetPerson) is missing value then
+					if (image of targetPerson) is missing value or allowReplace then
 						set image of targetPerson to imgData
 						save
 						my logLog("Updated photo for existing contact: " & name of targetPerson)
@@ -73,8 +85,8 @@ on processEmail(theName, theEmail, originalEmail)
 				else
 					if theName is "" then set theName to theEmail
 					set newPerson to make new person with properties {organization:theName, company:true, first name:"", last name:""}
-					make new email at end of emails of newPerson with properties {label:"work", value:theEmail}
-					if originalEmail is not theEmail then
+					make new email at end of emails of newPerson with properties {label:"work", value:lookupEmail}
+					if not relayMessage and originalEmail is not theEmail then
 						make new email at end of emails of newPerson with properties {label:"other", value:originalEmail}
 					end if
 					set image of newPerson to imgData
@@ -169,6 +181,52 @@ on downloadImage(urlStr)
 end downloadImage
 
 -- === Utilities ===
+
+on isPrivateRelay(emailAddress)
+	set e to my lowercaseText(emailAddress)
+	return (e ends with "@privaterelay.appleid.com") or (e ends with "@private.icloud.com")
+end isPrivateRelay
+
+-- Accept only an encoded Reply-To on a known relay domain whose suffix matches
+-- the opaque sender identifier. Never use the inferred address for delivery.
+on resolvePrivateRelay(senderAddress, replyAddress)
+	try
+		set senderAddress to my lowercaseText(senderAddress)
+		set replyAddress to my lowercaseText(my extractEmail(replyAddress))
+		if not my isPrivateRelay(replyAddress) then return ""
+		set senderID to item 1 of my splitText(senderAddress, "@")
+		set relayParts to my splitText(replyAddress, "@")
+		if (count of relayParts) is not 2 then return ""
+		if item 2 of relayParts is not item 2 of my splitText(senderAddress, "@") then return ""
+		set encodedParts to my splitText(item 1 of relayParts, "_at_")
+		if (count of encodedParts) is not 2 then return ""
+		set bits to my splitText(item 2 of encodedParts, "_")
+		if (count of bits) < 4 then return ""
+		if item -2 of bits is not senderID then return ""
+		set domainText to my joinItems(items 1 thru -3 of bits, ".")
+		-- Strict hostname validation; reject malformed domains and URL metacharacters.
+		do shell script "printf %s " & quoted form of domainText & " | grep -Eq " & quoted form of "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,63}$"
+		set rootName to my rootDomain(domainText)
+		if rootName is in {"appleid.com", "icloud.com"} then return ""
+		if my isGeneric(rootName) then return ""
+		return "relay-lookup@" & domainText
+	on error
+		return ""
+	end try
+end resolvePrivateRelay
+
+on splitText(inputText, delimiterText)
+	set previousDelimiters to AppleScript's text item delimiters
+	try
+		set AppleScript's text item delimiters to delimiterText
+		set resultItems to text items of inputText
+		set AppleScript's text item delimiters to previousDelimiters
+		return resultItems
+	on error errorMessage number errorNumber
+		set AppleScript's text item delimiters to previousDelimiters
+		error errorMessage number errorNumber
+	end try
+end splitText
 
 on extractEmail(s)
 	try
