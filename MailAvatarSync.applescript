@@ -255,7 +255,13 @@ on resolvePrivateRelay(senderAddress, replyAddress)
 			my debugLog("RELAY: rejected: too few encoded domain components")
 			return ""
 		end if
-		if item -2 of bits is not senderID then
+		-- Mail may expose the full encoded relay address as both Sender and Reply-To.
+		-- Accept an exact address match, or the original opaque-ID match.
+		if senderAddress is replyAddress then
+			my debugLog("RELAY: encoded sender matches Reply-To")
+		else if item -2 of bits is senderID then
+			my debugLog("RELAY: opaque sender identifier matches Reply-To")
+		else
 			my debugLog("RELAY: rejected: opaque sender identifier mismatch")
 			return ""
 		end if
