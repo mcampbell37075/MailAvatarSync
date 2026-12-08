@@ -65,3 +65,20 @@ log show --predicate 'eventMessage contains "MailAvatarSync"' --last 30m
 Originally inspired by [Vlad Tvoeit's MailAvatarSync project](https://github.com/vladtvoeit/MailAvatarSync), substantially extended with company contact creation, Logo.dev integration, Hide My Email normalization, dual-address storage, and download avoidance.
 
 Distributed under the [MIT License](LICENSE), retaining the upstream copyright notice.
+
+
+## v1.1 feature branch: Apple private relay
+
+For sender addresses at `privaterelay.appleid.com` or `private.icloud.com`, the script inspects Reply-To. It accepts an encoded domain only when the relay domain and opaque sender identifier match, then uses the inferred organization domain for logo lookup. The actual sender address remains the contact email; no inferred mailbox is saved. Missing or malformed Reply-To addresses are skipped rather than fetching Apple's logo.
+
+Existing photos remain protected by default. To correct an individual contact, remove its photo in Contacts and reapply the Mail rule. The advanced setting `replaceExistingRelayPhotos` (default false) permits replacing existing relay contact photos, including manually assigned ones. It does not identify Apple logos and will download again on subsequent matching messages while enabled. Leave it off unless deliberately using a narrowly scoped rule.
+
+### Manual acceptance tests
+
+- Sender `example123@privaterelay.appleid.com`, Reply-To `noreply_at_tm_openai_com_example123_370d509c@privaterelay.appleid.com`: resolve logo domain `openai.com`; store only the actual relay sender.
+- Repeat with both addresses using `private.icloud.com`: same expected behavior.
+- Missing Reply-To, mismatched sender identifier, mismatched relay domain or malformed encoded domain: no download or contact mutation.
+- Existing relay contact with photo: preserve by default. Remove its photo and reapply rule: update existing contact rather than creating a duplicate.
+- Normal company senders, personal Gravatar senders and existing Hide My Email cases: verify unchanged behavior.
+
+Reply-To inference is heuristic, not sender authentication. Logos are not identity verification. This feature has not been compiled or runtime-tested in macOS Mail.
