@@ -77,7 +77,7 @@ Reapply the rule to the selected message. Disable verbose logging again when fin
 - Company-domain matching is heuristic, not identity verification. The root-domain logic uses a limited list of public suffixes; unknown multi-part country-code domains are matched conservatively, and common shared hosting domains are excluded from grouping. Unlisted shared domains and custom personal domains may still be grouped as companies.
 - Existing duplicate cards are not merged or deleted automatically. If multiple cards match the exact sender or multiple company cards match the sender domain, the script skips the message instead of creating another card or choosing a card arbitrarily. An unambiguous exact-address match takes precedence.
 - Availability of images depends on the external providers. Review their terms and attribution requirements.
-- v1.1 was tested on macOS 27.2.1 with one OpenAI relay message; logs confirmed domain resolution, logo download, and successful update of an existing contact. Other relay variants and full regression coverage remain unverified. v1.2's automated regression suite passed on a macOS GitHub Actions runner; live Mail/Contacts integration remains unverified.
+- v1.1 was tested on macOS 27.2.1 with one OpenAI relay message; logs confirmed domain resolution, logo download, and successful update of an existing contact. Other relay variants and full regression coverage remain unverified. v1.2's earlier automated regression suite passed on a macOS GitHub Actions runner. Live testing identified a Contacts filtered-query timeout; the bulk-query change requires a follow-up live Mail/Contacts test.
 
 ## Attribution and license
 
@@ -111,6 +111,12 @@ For normal company email, the script first checks the exact sender address (incl
 Generic personal email providers and Sign in with Apple private relay senders remain exact-address-only. Domain matching only considers company cards, not personal cards that happen to contain an address at the same company. Matching by display name is intentionally avoided.
 
 If you already have duplicate company cards, back up Contacts and review/merge them manually. Until there is a unique domain match, new addresses for that domain will be skipped and logged.
+
+### Contacts query performance
+
+During live v1.2 testing, Contacts timed out when evaluating a filtered company-card query on a database of 1,026 contacts. A single bulk read of contact IDs, company flags, and per-card email lists succeeded. The script now takes that lightweight snapshot, checks exact addresses locally first, and searches company domains only if there is no exact match. No per-card AppleEvents are needed during matching. It still refreshes the snapshot before an image-driven mutation, and only resolves the chosen contact for subsequent reads or writes.
+
+Contacts AppleEvents have an explicit 15-second timeout per event, not a 15-second overall script deadline. A failed or malformed snapshot aborts processing rather than being interpreted as an empty contact list. Enable verbose logging to see snapshot timing, matching outcomes, and save stages.
 
 ### Concurrent Mail rule executions
 
@@ -151,9 +157,9 @@ Use a backup of Contacts and a narrowly scoped Mail rule. Test with controlled s
 
 ## Automated regression tests
 
-The pytest suite invokes the actual production AppleScript using `osacompile` and `osascript`. A small AppleScript driver is appended only to a temporary test copy; the installed script remains a single file. Contact selection runs against an in-memory Contacts adapter, and lock tests use pytest's own temporary directories. No live Contacts cards, Mail messages, Logo.dev token, or network avatar requests are needed.
+The pytest suite invokes the actual production AppleScript using `osacompile` and `osascript`. A small AppleScript driver is appended only to a temporary test copy; the installed script remains a single file. Contact selection runs against synthetic snapshots with the same three columns used by Contacts, and lock tests use pytest's own temporary directories. No live Contacts cards, Mail messages, Logo.dev token, or network avatar requests are needed.
 
-Tests cover sender extraction, root domains, Hide My Email normalization (including two-label domains with two suffix components), supported private relay variants and rejection cases, exact/domain contact selection, ambiguous results, simulated query failures, email aliases, a repeated-company-sender regression, and lock contention/reacquisition.
+Tests cover sender extraction, root domains, Hide My Email normalization (including two-label domains with two suffix components), supported private relay variants and rejection cases, exact/domain contact selection, ambiguous results, malformed or misaligned contact snapshots, a 1,026-card fixture, email aliases, a repeated-company-sender regression, and lock contention/reacquisition.
 
 Run locally on a Mac from the repository root:
 
