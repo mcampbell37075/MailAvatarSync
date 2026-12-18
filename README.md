@@ -77,7 +77,7 @@ Reapply the rule to the selected message. Disable verbose logging again when fin
 - Company-domain matching is heuristic, not identity verification. The root-domain logic uses a limited list of public suffixes; unknown multi-part country-code domains are matched conservatively, and common shared hosting domains are excluded from grouping. Unlisted shared domains and custom personal domains may still be grouped as companies.
 - Existing duplicate cards are not merged or deleted automatically. If multiple cards match the exact sender or multiple company cards match the sender domain, the script skips the message instead of creating another card or choosing a card arbitrarily. An unambiguous exact-address match takes precedence.
 - Availability of images depends on the external providers. Review their terms and attribution requirements.
-- v1.1 was tested on macOS 27.2.1 with one OpenAI relay message; logs confirmed domain resolution, logo download, and successful update of an existing contact. Other relay variants and full regression coverage remain unverified. v1.2 has not yet been runtime-tested on macOS.
+- v1.1 was tested on macOS 27.2.1 with one OpenAI relay message; logs confirmed domain resolution, logo download, and successful update of an existing contact. Other relay variants and full regression coverage remain unverified. v1.2's automated regression suite passed on a macOS GitHub Actions runner; live Mail/Contacts integration remains unverified.
 
 ## Attribution and license
 
