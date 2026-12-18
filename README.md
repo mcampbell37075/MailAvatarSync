@@ -148,3 +148,22 @@ Use a backup of Contacts and a narrowly scoped Mail rule. Test with controlled s
 | Existing Hide My Email contact found by original address | Reuse card and ensure both address variants are stored |
 | Two concurrent rule runs for different new addresses at the same company | At most one new company card; both addresses if lock is acquired, otherwise log a retryable skip |
 | Forcibly terminated run | Lock remains until safely cleared; subsequent runs skip instead of creating concurrent contacts |
+
+## Automated regression tests
+
+The pytest suite invokes the actual production AppleScript using `osacompile` and `osascript`. A small AppleScript driver is appended only to a temporary test copy; the installed script remains a single file. Contact selection runs against an in-memory Contacts adapter, and lock tests use pytest's own temporary directories. No live Contacts cards, Mail messages, Logo.dev token, or network avatar requests are needed.
+
+Tests cover sender extraction, root domains, Hide My Email normalization (including two-label domains with two suffix components), supported private relay variants and rejection cases, exact/domain contact selection, ambiguous results, simulated query failures, email aliases, a repeated-company-sender regression, and lock contention/reacquisition.
+
+Run locally on a Mac from the repository root:
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pytest -ra tests
+```
+
+Python 3.12 is used in CI. Non-macOS systems can collect the suite but skip AppleScript execution; skipped tests do not establish runtime correctness. GitHub Actions runs the suite on a macOS runner for pull requests and pushes to main.
+
+Live Apple Mail rule dispatch, real Contacts queries/writes/sync, photo persistence, and avatar provider retrieval remain manual acceptance tests. The simulated persistence regression verifies decision logic, not Apple Contacts synchronization.
