@@ -1,33 +1,5 @@
 -- Appended to the actual production source at test compilation time.
 -- The fixture never opens Contacts or Mail or calls avatar providers.
-script fixtureContacts
-	property contactRows : {}
-	property failExact : false
-	on exactMatches(addressText)
-		if failExact then error "simulated Contacts query failure"
-		set matchesList to {}
-		repeat with cardRow in contactRows
-			set cardData to contents of cardRow
-			if item 3 of cardData contains addressText then set end of matchesList to cardData
-		end repeat
-		return matchesList
-	end exactMatches
-	on companyMatches()
-		set matchesList to {}
-		repeat with cardRow in contactRows
-			set cardData to contents of cardRow
-			if item 2 of cardData then set end of matchesList to cardData
-		end repeat
-		return matchesList
-	end companyMatches
-	on contactIdentifier(cardData)
-		return item 1 of cardData
-	end contactIdentifier
-	on contactAddresses(cardData)
-		return item 3 of cardData
-	end contactAddresses
-end script
-
 on run argv
 	set enableLogging to false
 	set enableVerboseLogging to false
@@ -51,21 +23,36 @@ on run argv
 		set lookupAddress to item 2 of argv
 		set originalAddress to item 3 of argv
 		set domainText to item 4 of argv
-		set fixtureRows to {}
+		set fixtureIDs to {}
+		set fixtureCompanyFlags to {}
+		set fixtureEmailLists to {}
 		if (count of argv) > 4 then
 			repeat with rowText in items 5 thru -1 of argv
 				set rowFields to my splitText(contents of rowText, "|")
 				set addressList to {}
 				if item 3 of rowFields is not "" then set addressList to my splitText(item 3 of rowFields, ",")
-				set end of fixtureRows to {item 1 of rowFields, (item 2 of rowFields is "company"), addressList}
+				set end of fixtureIDs to item 1 of rowFields
+				set end of fixtureCompanyFlags to (item 2 of rowFields is "company")
+				set end of fixtureEmailLists to addressList
 			end repeat
 		end if
-		set contactRows of fixtureContacts to fixtureRows
-		set failExact of fixtureContacts to (operationName is "match-error")
-		set selectionResult to my selectContactMatch(lookupAddress, originalAddress, domainText, fixtureContacts)
+		if operationName is "match-error" then set end of fixtureIDs to "unmatched-column"
+		set selectionResult to my selectContactMatch(lookupAddress, originalAddress, domainText, {fixtureIDs, fixtureCompanyFlags, fixtureEmailLists})
 		if item 2 of selectionResult then return "ambiguous"
 		if item 1 of selectionResult is missing value then return "none"
-		return item 1 of (item 1 of selectionResult)
+		return item 1 of selectionResult
+	end if
+	if operationName is "snapshot-invalid" then
+		set variantName to item 2 of argv
+		if variantName is "flat" then set badSnapshot to {{"a"}, {true}, {"alerts@example.com"}}
+		if variantName is "bad-flag" then set badSnapshot to {{"a"}, {"company"}, {{"alerts@example.com"}}}
+		if variantName is "missing-id" then set badSnapshot to {{""}, {true}, {{"alerts@example.com"}}}
+		if variantName is "column-count" then set badSnapshot to {{"a"}, {true}}
+		return my selectContactMatch("new@example.com", "new@example.com", "example.com", badSnapshot)
+	end if
+	if operationName is "snapshot-missing-email" then
+		set selectionResult to my selectContactMatch("new@example.com", "new@example.com", "example.com", {{"a", "b"}, {true, true}, {missing value, {"old@example.com"}}})
+		return item 1 of selectionResult
 	end if
 	if operationName is "lock-acquire" then return my acquireLockAt(item 2 of argv, (item 3 of argv as integer), 0.01)
 	if operationName is "lock-release" then
