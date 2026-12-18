@@ -96,7 +96,10 @@ on processEmailLocked(theName, theEmail, originalEmail, relayMessage)
 		if targetPerson is not missing value then
 			-- Attach new sender addresses even when the card already has a photo.
 			my ensureContactEmails(targetPerson, lookupEmail, originalEmail)
-			tell application "Contacts" to set hasImage to (image of targetPerson) is not missing value
+			my debugLog("CONTACTS: reading existing image")
+			with timeout of 15 seconds
+				tell application "Contacts" to set hasImage to (image of targetPerson) is not missing value
+			end timeout
 			if hasImage and not allowReplace then
 				my debugLog("CONTACTS: existing photo preserved; skipping avatar download")
 				return
@@ -115,25 +118,33 @@ on processEmailLocked(theName, theEmail, originalEmail, relayMessage)
 		end if
 		if targetPerson is not missing value then
 			my ensureContactEmails(targetPerson, lookupEmail, originalEmail)
-			tell application "Contacts"
-				if (image of targetPerson) is missing value or allowReplace then
-					set image of targetPerson to imgData
-					save
-					my logLog("Updated photo for existing contact: " & name of targetPerson)
-				end if
-			end tell
+			with timeout of 15 seconds
+				tell application "Contacts"
+					if (image of targetPerson) is missing value or allowReplace then
+						my debugLog("CONTACTS: setting existing image")
+						set image of targetPerson to imgData
+						my debugLog("CONTACTS: saving existing contact")
+						save
+						my logLog("Updated photo for existing contact: " & name of targetPerson)
+					end if
+				end tell
+			end timeout
 		else
 			if theName is "" then set theName to theEmail
-			tell application "Contacts"
-				set newPerson to make new person with properties {organization:theName, company:true, first name:"", last name:""}
-				make new email at end of emails of newPerson with properties {label:"work", value:lookupEmail}
-				if originalEmail is not lookupEmail then
-					make new email at end of emails of newPerson with properties {label:"other", value:originalEmail}
-				end if
-				set image of newPerson to imgData
-				save
-				my logLog("Created new company contact: " & theName)
-			end tell
+			my debugLog("CONTACTS: creating new company contact")
+			with timeout of 15 seconds
+				tell application "Contacts"
+					set newPerson to make new person with properties {organization:theName, company:true, first name:"", last name:""}
+					make new email at end of emails of newPerson with properties {label:"work", value:lookupEmail}
+					if originalEmail is not lookupEmail then
+						make new email at end of emails of newPerson with properties {label:"other", value:originalEmail}
+					end if
+					set image of newPerson to imgData
+					my debugLog("CONTACTS: saving new contact")
+					save
+					my logLog("Created new company contact: " & theName)
+				end tell
+			end timeout
 		end if
 	on error errMsg number errNum
 		my logLog("Contact processing error " & errNum & ": " & errMsg)
@@ -150,71 +161,93 @@ end contactLookupIdentity
 -- Return {person or missing value, ambiguous?}. A failed Contacts query
 -- propagates to the caller: an error must never be interpreted as no match.
 on findContactMatch(lookupEmail, originalEmail, companyDomain)
-	-- Keep application queries in a small adapter. The selection handler below
-	-- is shared by Mail and the offline regression harness.
-	script liveContacts
-		on exactMatches(addressText)
-			tell application "Contacts"
-				return (every person whose value of emails contains addressText)
-			end tell
-		end exactMatches
-		on companyMatches()
-			tell application "Contacts"
-				return (every person whose company is true)
-			end tell
-		end companyMatches
-		on contactIdentifier(contactRef)
-			tell application "Contacts" to return id of contactRef
-		end contactIdentifier
-		on contactAddresses(contactRef)
-			tell application "Contacts" to return value of emails of contactRef
-		end contactAddresses
-	end script
-	return my selectContactMatch(lookupEmail, originalEmail, companyDomain, liveContacts)
+	-- Contacts' filtered collection queries can hang even when bulk reads
+	-- succeed. Capture three aligned property lists in one AppleEvent.
+	my debugLog("CONTACTS: bulk snapshot starting")
+	set startedAt to current date
+	with timeout of 15 seconds
+		tell application "Contacts"
+			set contactData to {id, company, value of emails} of every person
+		end tell
+	end timeout
+	my debugLog("CONTACTS: bulk snapshot received; elapsed seconds=" & ((current date) - startedAt))
+	set matchResult to my selectContactMatch(lookupEmail, originalEmail, companyDomain, contactData)
+	set matchedID to item 1 of matchResult
+	if matchedID is missing value then return matchResult
+	-- Only resolve the selected card in Contacts, not every candidate.
+	with timeout of 15 seconds
+		tell application "Contacts" to set targetPerson to person id matchedID
+	end timeout
+	return {targetPerson, false}
 end findContactMatch
 
-on selectContactMatch(lookupEmail, originalEmail, companyDomain, contactSource)
-	set exactPeople to contactSource's exactMatches(lookupEmail)
-	if originalEmail is not lookupEmail then
-		set originalPeople to contactSource's exactMatches(originalEmail)
-		repeat with originalPerson in originalPeople
-			set candidateID to contactSource's contactIdentifier(contents of originalPerson)
-			set alreadyFound to false
-			repeat with exactPerson in exactPeople
-				if contactSource's contactIdentifier(contents of exactPerson) is candidateID then set alreadyFound to true
-			end repeat
-			if not alreadyFound then set end of exactPeople to contents of originalPerson
-		end repeat
-	end if
-	if (count of exactPeople) > 1 then
+-- The real Contacts snapshot and offline test fixtures use the same format:
+-- {list of IDs, list of company flags, list of per-card email lists}.
+-- Validate the entire snapshot before selecting any card. A malformed snapshot
+-- is an error, never permission to create another card.
+on selectContactMatch(lookupEmail, originalEmail, companyDomain, contactData)
+	if (class of contactData) is not list then error "Invalid Contacts snapshot: expected list"
+	if (count of contactData) is not 3 then error "Invalid Contacts snapshot: expected three columns"
+	set contactIDs to item 1 of contactData
+	set companyFlags to item 2 of contactData
+	set emailLists to item 3 of contactData
+	if (class of contactIDs) is not list or (class of companyFlags) is not list or (class of emailLists) is not list then error "Invalid Contacts snapshot: expected list columns"
+	set cardCount to count of contactIDs
+	if (count of companyFlags) is not cardCount or (count of emailLists) is not cardCount then error "Invalid Contacts snapshot: misaligned columns"
+	my debugLog("CONTACTS: matching snapshot; cards=" & cardCount)
+	set exactIDs to {}
+	repeat with cardIndex from 1 to cardCount
+		set cardID to item cardIndex of contactIDs
+		set companyFlag to item cardIndex of companyFlags
+		set cardEmails to item cardIndex of emailLists
+		if (class of cardID) is not text or cardID is "" then error "Invalid Contacts snapshot: missing card identifier"
+		if (class of companyFlag) is not boolean then error "Invalid Contacts snapshot: invalid company flag"
+		if cardEmails is missing value then set cardEmails to {}
+		if (class of cardEmails) is not list then error "Invalid Contacts snapshot: expected per-card email list"
+		-- Use exact list membership, not a substring search across addresses.
+		ignoring case
+			if cardEmails contains lookupEmail or cardEmails contains originalEmail then
+				if exactIDs does not contain cardID then set end of exactIDs to cardID
+			end if
+		end ignoring
+	end repeat
+	-- Exact addresses take precedence even if several domain candidates exist.
+	if (count of exactIDs) > 1 then
 		my logLog("CONTACTS: multiple exact matches; skipped")
 		return {missing value, true}
 	end if
-	if (count of exactPeople) is 1 then
+	if (count of exactIDs) is 1 then
 		my debugLog("CONTACTS: exact address match")
-		return {item 1 of exactPeople, false}
+		return {item 1 of exactIDs, false}
 	end if
 	if companyDomain is "" then return {missing value, false}
-	set companyPeople to contactSource's companyMatches()
-	set domainPeople to {}
-	repeat with companyPerson in companyPeople
-		set candidatePerson to contents of companyPerson
-		set candidateEmails to contactSource's contactAddresses(candidatePerson)
-		repeat with candidateEmail in candidateEmails
-			if my companyMatchDomain(contents of candidateEmail) is companyDomain then
-				set end of domainPeople to candidatePerson
-				exit repeat
+	set domainIDs to {}
+	-- The common exact-match case avoids the domain scan altogether.
+	repeat with cardIndex from 1 to cardCount
+		if item cardIndex of companyFlags then
+			set cardID to item cardIndex of contactIDs
+			set cardEmails to item cardIndex of emailLists
+			if cardEmails is not missing value then
+				repeat with candidateEmail in cardEmails
+					ignoring case
+						if my companyMatchDomain(contents of candidateEmail) is companyDomain then
+							if domainIDs does not contain cardID then set end of domainIDs to cardID
+							exit repeat
+						end if
+					end ignoring
+				end repeat
 			end if
-		end repeat
-		if (count of domainPeople) > 1 then
-			my logLog("CONTACTS: multiple company domain matches; skipped: " & companyDomain)
-			return {missing value, true}
+			if (count of domainIDs) > 1 then
+				my logLog("CONTACTS: multiple company domain matches; skipped: " & companyDomain)
+				return {missing value, true}
+			end if
 		end if
 	end repeat
-	if (count of domainPeople) is 1 then
+	if (count of domainIDs) is 1 then
 		my debugLog("CONTACTS: company domain match: " & companyDomain)
-		return {item 1 of domainPeople, false}
+		return {item 1 of domainIDs, false}
 	end if
+	my debugLog("CONTACTS: no match")
 	return {missing value, false}
 end selectContactMatch
 
@@ -241,17 +274,21 @@ on companyMatchDomain(emailAddress)
 end companyMatchDomain
 
 on ensureContactEmails(targetPerson, lookupEmail, originalEmail)
-	tell application "Contacts"
-		set existingEmails to value of emails of targetPerson
-		set newEmails to my missingContactEmails(existingEmails, lookupEmail, originalEmail)
-		repeat with addressToAdd in newEmails
-			make new email at end of emails of targetPerson with properties {label:"other", value:(contents of addressToAdd)}
-		end repeat
-		if newEmails is not {} then
-			save
-			my logLog("Added sender address to existing contact: " & name of targetPerson)
-		end if
-	end tell
+	my debugLog("CONTACTS: checking existing addresses")
+	with timeout of 15 seconds
+		tell application "Contacts"
+			set existingEmails to value of emails of targetPerson
+			set newEmails to my missingContactEmails(existingEmails, lookupEmail, originalEmail)
+			repeat with addressToAdd in newEmails
+				make new email at end of emails of targetPerson with properties {label:"other", value:(contents of addressToAdd)}
+			end repeat
+			if newEmails is not {} then
+				my debugLog("CONTACTS: saving new sender addresses")
+				save
+				my logLog("Added sender address to existing contact: " & name of targetPerson)
+			end if
+		end tell
+	end timeout
 end ensureContactEmails
 
 on missingContactEmails(existingEmails, lookupEmail, originalEmail)
