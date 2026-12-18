@@ -86,13 +86,10 @@ end processEmail
 on processEmailLocked(theName, theEmail, originalEmail, relayMessage)
 	set avatarPath to ""
 	try
-		set lookupEmail to theEmail
-		if relayMessage then set lookupEmail to originalEmail
+		set identityParts to my contactLookupIdentity(theEmail, originalEmail, relayMessage)
+		set lookupEmail to item 1 of identityParts
+		set companyDomain to item 2 of identityParts
 		set allowReplace to relayMessage and replaceExistingRelayPhotos
-		-- Private relay identities remain exact-address-only. Never group by
-		-- Apple's shared relay domain or store a fabricated lookup address.
-		set companyDomain to ""
-		if not relayMessage then set companyDomain to my companyMatchDomain(theEmail)
 		set matchResult to my findContactMatch(lookupEmail, originalEmail, companyDomain)
 		set targetPerson to item 1 of matchResult
 		if item 2 of matchResult then return
@@ -144,57 +141,82 @@ on processEmailLocked(theName, theEmail, originalEmail, relayMessage)
 	if avatarPath is not "" then my deleteFileIfExists(avatarPath)
 end processEmailLocked
 
+-- Keep inferred relay lookup addresses separate from contact identities.
+on contactLookupIdentity(theEmail, originalEmail, relayMessage)
+	if relayMessage then return {originalEmail, ""}
+	return {theEmail, my companyMatchDomain(theEmail)}
+end contactLookupIdentity
+
 -- Return {person or missing value, ambiguous?}. A failed Contacts query
 -- propagates to the caller: an error must never be interpreted as no match.
 on findContactMatch(lookupEmail, originalEmail, companyDomain)
-	tell application "Contacts"
-		set exactPeople to (every person whose value of emails contains lookupEmail)
-		if originalEmail is not lookupEmail then
-			set originalPeople to (every person whose value of emails contains originalEmail)
-			-- Combine distinct cards found by either address without relying on name.
-			repeat with originalPerson in originalPeople
-				set candidateID to id of (contents of originalPerson)
-				set alreadyFound to false
-				repeat with exactPerson in exactPeople
-					if id of (contents of exactPerson) is candidateID then set alreadyFound to true
-				end repeat
-				if not alreadyFound then set end of exactPeople to contents of originalPerson
+	-- Keep application queries in a small adapter. The selection handler below
+	-- is shared by Mail and the offline regression harness.
+	script liveContacts
+		on exactMatches(addressText)
+			tell application "Contacts"
+				return (every person whose value of emails contains addressText)
+			end tell
+		end exactMatches
+		on companyMatches()
+			tell application "Contacts"
+				return (every person whose company is true)
+			end tell
+		end companyMatches
+		on contactIdentifier(contactRef)
+			tell application "Contacts" to return id of contactRef
+		end contactIdentifier
+		on contactAddresses(contactRef)
+			tell application "Contacts" to return value of emails of contactRef
+		end contactAddresses
+	end script
+	return my selectContactMatch(lookupEmail, originalEmail, companyDomain, liveContacts)
+end findContactMatch
+
+on selectContactMatch(lookupEmail, originalEmail, companyDomain, contactSource)
+	set exactPeople to contactSource's exactMatches(lookupEmail)
+	if originalEmail is not lookupEmail then
+		set originalPeople to contactSource's exactMatches(originalEmail)
+		repeat with originalPerson in originalPeople
+			set candidateID to contactSource's contactIdentifier(contents of originalPerson)
+			set alreadyFound to false
+			repeat with exactPerson in exactPeople
+				if contactSource's contactIdentifier(contents of exactPerson) is candidateID then set alreadyFound to true
 			end repeat
-		end if
-		if (count of exactPeople) > 1 then
-			my logLog("CONTACTS: multiple exact matches; skipped")
-			return {missing value, true}
-		end if
-		if (count of exactPeople) is 1 then
-			my debugLog("CONTACTS: exact address match")
-			return {item 1 of exactPeople, false}
-		end if
-		if companyDomain is "" then return {missing value, false}
-		-- Only organization cards are candidates; never group personal cards
-		-- merely because their work addresses share a domain.
-		set companyPeople to (every person whose company is true)
-		set domainPeople to {}
-		repeat with companyPerson in companyPeople
-			set candidatePerson to contents of companyPerson
-			set candidateEmails to value of emails of candidatePerson
-			repeat with candidateEmail in candidateEmails
-				if my companyMatchDomain(contents of candidateEmail) is companyDomain then
-					set end of domainPeople to candidatePerson
-					exit repeat
-				end if
-			end repeat
-			if (count of domainPeople) > 1 then
-				my logLog("CONTACTS: multiple company domain matches; skipped: " & companyDomain)
-				return {missing value, true}
+			if not alreadyFound then set end of exactPeople to contents of originalPerson
+		end repeat
+	end if
+	if (count of exactPeople) > 1 then
+		my logLog("CONTACTS: multiple exact matches; skipped")
+		return {missing value, true}
+	end if
+	if (count of exactPeople) is 1 then
+		my debugLog("CONTACTS: exact address match")
+		return {item 1 of exactPeople, false}
+	end if
+	if companyDomain is "" then return {missing value, false}
+	set companyPeople to contactSource's companyMatches()
+	set domainPeople to {}
+	repeat with companyPerson in companyPeople
+		set candidatePerson to contents of companyPerson
+		set candidateEmails to contactSource's contactAddresses(candidatePerson)
+		repeat with candidateEmail in candidateEmails
+			if my companyMatchDomain(contents of candidateEmail) is companyDomain then
+				set end of domainPeople to candidatePerson
+				exit repeat
 			end if
 		end repeat
-		if (count of domainPeople) is 1 then
-			my debugLog("CONTACTS: company domain match: " & companyDomain)
-			return {item 1 of domainPeople, false}
+		if (count of domainPeople) > 1 then
+			my logLog("CONTACTS: multiple company domain matches; skipped: " & companyDomain)
+			return {missing value, true}
 		end if
-	end tell
+	end repeat
+	if (count of domainPeople) is 1 then
+		my debugLog("CONTACTS: company domain match: " & companyDomain)
+		return {item 1 of domainPeople, false}
+	end if
 	return {missing value, false}
-end findContactMatch
+end selectContactMatch
 
 -- No network or shell calls per stored address during domain matching.
 -- Reuse the logo root-domain heuristic, but do not collapse unknown
@@ -220,32 +242,48 @@ end companyMatchDomain
 
 on ensureContactEmails(targetPerson, lookupEmail, originalEmail)
 	tell application "Contacts"
-		set changedEmails to my addEmailIfMissing(targetPerson, lookupEmail)
-		if originalEmail is not lookupEmail then
-			if my addEmailIfMissing(targetPerson, originalEmail) then set changedEmails to true
-		end if
-		if changedEmails then
+		set existingEmails to value of emails of targetPerson
+		set newEmails to my missingContactEmails(existingEmails, lookupEmail, originalEmail)
+		repeat with addressToAdd in newEmails
+			make new email at end of emails of targetPerson with properties {label:"other", value:(contents of addressToAdd)}
+		end repeat
+		if newEmails is not {} then
 			save
 			my logLog("Added sender address to existing contact: " & name of targetPerson)
 		end if
 	end tell
 end ensureContactEmails
 
+on missingContactEmails(existingEmails, lookupEmail, originalEmail)
+	set newEmails to {}
+	repeat with addressToAdd in {lookupEmail, originalEmail}
+		set addressText to contents of addressToAdd
+		if addressText is not "" and existingEmails does not contain addressText and newEmails does not contain addressText then
+			set end of newEmails to addressText
+		end if
+	end repeat
+	return newEmails
+end missingContactEmails
+
 -- mkdir is atomic across processes. The per-user temporary directory keeps
 -- unrelated users isolated. Bounded waiting avoids hanging Mail indefinitely.
 on acquireContactLock()
 	set tempRoot to do shell script "/usr/bin/getconf DARWIN_USER_TEMP_DIR"
 	if tempRoot is "" then error "Could not determine user temporary directory"
-	set lockPath to tempRoot & "/MailAvatarSync.lock"
-	repeat 40 times
+	return my acquireLockAt(tempRoot & "/MailAvatarSync.lock", 40, 0.5)
+end acquireContactLock
+
+-- Explicit path and retry limits permit isolated contention tests.
+on acquireLockAt(lockPath, attemptCount, retryDelay)
+	repeat attemptCount times
 		set lockStatus to do shell script "if /bin/mkdir -m 700 " & quoted form of lockPath & " 2>/dev/null; then echo acquired; elif test -d " & quoted form of lockPath & "; then echo busy; else echo failed; fi"
 		if lockStatus is "acquired" then return lockPath
 		if lockStatus is "failed" then error "Could not create contact lock"
-		delay 0.5
+		delay retryDelay
 	end repeat
 	my logLog("CONTACTS: lock busy; skipped message (retry later)")
 	return ""
-end acquireContactLock
+end acquireLockAt
 
 on releaseContactLock(lockPath)
 	try
@@ -441,7 +479,7 @@ on normalizeHideMyEmail(theEmail)
 			set AppleScript's text item delimiters to oldDelims
 			-- Apple Hide My Email relay addresses appear to append two random suffix parts.
 			-- Example: mail_zillow_com_abc123_def456 -> mail.zillow.com
-			if (count of bits) ≥ 5 then
+			if (count of bits) ≥ 4 then
 				set domainBits to items 1 thru -3 of bits
 			else if (count of bits) ≥ 3 then
 				set domainBits to items 1 thru 3 of bits
@@ -502,18 +540,6 @@ on rootDomain(d)
 	end if
 	return lastTwo
 end rootDomain
-
-on addEmailIfMissing(targetPerson, emailToAdd)
-	if emailToAdd is "" then return false
-	tell application "Contacts"
-		set existingEmails to value of emails of targetPerson
-		if existingEmails does not contain emailToAdd then
-			make new email at end of emails of targetPerson with properties {label:"other", value:emailToAdd}
-			return true
-		end if
-	end tell
-	return false
-end addEmailIfMissing
 
 on shouldTryGravatar(domainPart)
 	set gravatarDomains to {"gmail.com", "icloud.com", "me.com", "mac.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "aol.com", "proton.me", "protonmail.com", "fastmail.com", "hey.com", "mail.com", "gmx.com", "zoho.com", "yandex.ru", "mail.ru", "bk.ru", "inbox.ru"}
