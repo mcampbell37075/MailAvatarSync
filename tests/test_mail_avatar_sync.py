@@ -150,11 +150,39 @@ def test_contact_selection(apple_script, lookup, original, domain, rows, expecte
     assert apple_script("match", lookup, original, domain, *rows) == expected
 
 
-def test_query_failure_is_not_no_match(apple_script):
+def test_misaligned_snapshot_is_not_no_match(apple_script):
     result = apple_script("match-error", "new@example.com", "new@example.com",
                           "example.com", check=False)
     assert result.returncode != 0
-    assert "simulated Contacts query failure" in result.stderr
+    assert "Invalid Contacts snapshot: misaligned columns" in result.stderr
+
+
+@pytest.mark.parametrize("variant", ["flat", "bad-flag", "missing-id", "column-count"])
+def test_invalid_snapshot_fails_closed(apple_script, variant):
+    result = apple_script("snapshot-invalid", variant, check=False)
+    assert result.returncode != 0
+    assert "Invalid Contacts snapshot" in result.stderr
+
+
+def test_contact_with_no_email_does_not_block_matching(apple_script):
+    assert apple_script("snapshot-missing-email") == "b"
+
+
+def test_company_snapshot_at_realistic_size(apple_script):
+    rows = [f"card{i}|company|alerts@example{i}.com" for i in range(1025)]
+    rows.append("target|company|old@example.com")
+    assert apple_script("match", "new@example.com", "new@example.com", "example.com", *rows) == "target"
+
+
+def test_exact_match_after_ambiguous_domain_candidates(apple_script):
+    rows = ["a|company|old@example.com", "b|company|other@example.com",
+            "c|person|new@example.com"]
+    assert apple_script("match", "new@example.com", "new@example.com", "example.com", *rows) == "c"
+
+
+def test_email_match_is_not_a_substring(apple_script):
+    assert apple_script("match", "new@gmail.com", "new@gmail.com", "",
+                        "a|person|notnew@gmail.com") == "none"
 
 
 @pytest.mark.parametrize(("lookup", "original", "existing", "expected"), [
